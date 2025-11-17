@@ -1,0 +1,6 @@
+#!/bin/bash
+set -e
+echo "Running initial setup..."
+raspipg-install
+#DEBHELPER#
+exit 0

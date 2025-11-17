@@ -1,0 +1,43 @@
+# Build artifacts
+*.deb
+*.build
+*.buildinfo
+*.changes
+*.dsc
+*.tar.gz
+*.tar.xz
+*.log
+
+# Debian package build directories
+debian/.debhelper/
+debian/raspipg/
+debian/files
+debian/*.substvars
+debian/*.debhelper
+debian/*.log
+
+# Python/cache (por si usas scripts auxiliares)
+__pycache__/
+*.py[cod]
+*$py.class
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Local configuration or secrets (por si acaso)
+.env
+*.env
+
+# APT repo local (si usas reprepro o similar)
+db/
+dists/
+pool/
+conf/

@@ -1,0 +1,213 @@
+#!/bin/bash
+set -e
+
+#-------------------------------------------------
+# Helper: detect board and RAM
+#-------------------------------------------------
+detect_specs(){
+    MODEL=$(tr -d '\0' </proc/device-tree/model 2>/dev/null || echo "Unknown")
+    RAM_KB=$(awk '/MemTotal:/ {print $2}' /proc/meminfo)
+    RAM_MB=$((RAM_KB / 1024))
+    echo "Detected board: $MODEL"
+    echo "Detected RAM  : ${RAM_MB} MB"
+}
+
+#-------------------------------------------------
+# Helper: check if Airflow is installed
+#-------------------------------------------------
+check_airflow_installed(){
+    if command -v airflow >/dev/null 2>&1; then
+        echo "Airflow está instalado."
+        return 0
+    else
+        echo "Airflow no está instalado."
+        return 1
+    fi
+}
+
+#-------------------------------------------------
+# Helper: get Airflow installation location
+#-------------------------------------------------
+get_airflow_location(){
+    LOCATION=$(pip show airflow 2>/dev/null | grep Location | cut -d: -f2 | xargs)
+    if [ -n "$LOCATION" ]; then
+        echo "Ubicación de Airflow: $LOCATION"
+    else
+        echo "No se pudo determinar la ubicación."
+    fi
+}
+
+#-------------------------------------------------
+# Helper: check if Airflow is installed as service
+#-------------------------------------------------
+check_airflow_service(){
+    if systemctl is-active --quiet airflow-scheduler 2>/dev/null; then
+        echo "Airflow está instalado como servicio (activo)."
+    elif systemctl is-enabled --quiet airflow-scheduler 2>/dev/null; then
+        echo "Airflow está instalado como servicio (habilitado pero no activo)."
+    else
+        echo "Airflow no está instalado como servicio."
+    fi
+}
+
+#-------------------------------------------------
+# Helper: check if Airflow has data in SQLite DB
+#-------------------------------------------------
+check_airflow_data(){
+    DB_PATH="${HOME}/airflow/airflow.db"
+    if [ -f "$DB_PATH" ]; then
+        TABLES=$(sqlite3 "$DB_PATH" ".tables" 2>/dev/null | wc -w)
+        if [ "$TABLES" -gt 0 ]; then
+            echo "Hay datos en la base de datos de Airflow (SQLite)."
+            return 0
+        fi
+    fi
+    echo "No hay datos detectados en la base de datos de Airflow."
+    return 1
+}
+
+#-------------------------------------------------
+# Helper: migrate Airflow data from SQLite to PostgreSQL
+#-------------------------------------------------
+migrate_airflow_db(){
+    DB_PATH="${HOME}/airflow/airflow.db"
+    if [ ! -f "$DB_PATH" ]; then
+        echo "No se encontró la base de datos SQLite de Airflow."
+        return 1
+    fi
+    echo "Migrando datos de SQLite a PostgreSQL..."
+    # Install pgloader if not present
+    if ! command -v pgloader >/dev/null 2>&1; then
+        sudo apt-get install -y pgloader
+    fi
+    # Use pgloader to migrate
+    pgloader "sqlite://$DB_PATH" "postgresql://airflow:airflow@localhost/airflow"
+    echo "Migración completada."
+}
+
+#-------------------------------------------------
+# Helper: choose tuning profile
+#-------------------------------------------------
+choose_profile(){
+    local light=1 medium=2 heavy=3 rec=""
+
+    # very simple heuristic
+    if [ "$RAM_MB" -le 512 ]; then
+        rec="$light"
+    elif [ "$RAM_MB" -le 2048 ]; then
+        rec="$medium"
+    else
+        rec="$heavy"
+    fi
+
+    echo
+    echo "--------------------------------------------------"
+    echo "  Choose a PostgreSQL tuning profile:"
+    echo "  1)  LIGHT  – max_connections=25  (≈ 1-2 clients)  $( [ "$rec" = "$light"  ] && echo "[RECOMMENDED]")"
+    echo "  2)  MEDIUM – max_connections=50  (≈ 10-20 clients) $( [ "$rec" = "$medium" ] && echo "[RECOMMENDED]")"
+    echo "  3)  HEAVY  – max_connections=100 (≈ 40-60 clients) $( [ "$rec" = "$heavy" ] && echo "[RECOMMENDED]")"
+    echo "--------------------------------------------------"
+    read -rp "  Your choice (1-3) [default: $rec]: " choice
+    choice=${choice:-$rec}
+
+    case "$choice" in
+        1) PROFILE="light"  ;;
+        2) PROFILE="medium" ;;
+        3) PROFILE="heavy"  ;;
+        *) echo "Invalid choice, falling back to MEDIUM"; PROFILE="medium" ;;
+    esac
+    echo "  Selected profile: $PROFILE"
+}
+
+#-------------------------------------------------
+# Helper: apply template
+#-------------------------------------------------
+apply_config(){
+    local src="/etc/raspipg/postgresql.conf.template.$PROFILE"
+    local dst="/etc/postgresql/15/main/postgresql.conf"
+    if [ ! -f "$src" ]; then
+        echo "Template $src missing – aborting."
+        exit 1
+    fi
+    echo "Applying $PROFILE template..."
+    sudo cp "$src" "$dst"
+    sudo systemctl restart postgresql
+}
+
+#-------------------------------------------------
+# Helper: create airflow user/db
+#-------------------------------------------------
+create_airflow_db(){
+    echo "Creating airflow user and database..."
+    sudo -u postgres psql -c "CREATE USER airflow WITH PASSWORD 'airflow';" 2>/dev/null || true
+    sudo -u postgres psql -c "CREATE DATABASE airflow OWNER airflow;" 2>/dev/null || true
+}
+
+#-------------------------------------------------
+# MAIN
+#-------------------------------------------------
+main(){
+    echo "==========  RASPIPG – PostgreSQL installer for Raspberry Pi  =========="
+    detect_specs
+
+    echo
+    echo "Verificando instalación de Airflow..."
+    AIRFLOW_INSTALLED=false
+    HAS_DATA=false
+    if check_airflow_installed; then
+        AIRFLOW_INSTALLED=true
+        get_airflow_location
+        check_airflow_service
+        if check_airflow_data; then
+            HAS_DATA=true
+        fi
+    fi
+
+    echo
+    echo "--------------------------------------------------"
+    echo "  ¿Tiene Airflow instalado?"
+    echo "  1) Sí"
+    echo "  2) No"
+    echo "--------------------------------------------------"
+    read -rp "  Su elección (1-2): " has_airflow
+    if [ "$has_airflow" = "1" ]; then
+        if ! $AIRFLOW_INSTALLED; then
+            echo "No se detectó Airflow instalado. Verifique manualmente."
+        else
+            echo "Airflow detectado."
+            echo "  ¿Migrar datos existentes de SQLite a PostgreSQL?"
+            echo "  1) Sí"
+            echo "  2) No"
+            read -rp "  Su elección (1-2): " migrate_choice
+            if [ "$migrate_choice" = "1" ]; then
+                if $HAS_DATA; then
+                    migrate_airflow_db
+                else
+                    echo "No hay datos para migrar."
+                fi
+            fi
+        fi
+    else
+        echo "Omitiendo configuración de Airflow."
+    fi
+
+    choose_profile
+
+    echo "Updating APT and installing PostgreSQL..."
+    sudo apt-get update -qq
+    sudo apt-get install -y postgresql postgresql-contrib
+
+    apply_config
+    create_airflow_db
+
+    echo "Enabling PostgreSQL service..."
+    sudo systemctl enable postgresql
+    sudo systemctl start postgresql
+
+    echo "Testing connection..."
+    sudo -u postgres psql -c "SELECT version();"
+
+    echo "==========  Installation complete – PostgreSQL is ready  =========="
+}
+
+main "$@"

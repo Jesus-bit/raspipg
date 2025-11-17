@@ -1,0 +1,14 @@
+Source: raspipg
+Section: database
+Priority: optional
+Maintainer: Wolfgang <gisus.1423@gmail.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.6.0
+Homepage: https://github.com/jesus-bit/raspipg
+
+Package: raspipg
+Architecture: all
+Depends: postgresql, postgresql-contrib
+Description: Automated PostgreSQL installer for Raspberry Pi
+ Configures PostgreSQL with tuned profiles chosen by the user.
+ Includes ready-made airflow user and database.

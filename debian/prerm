@@ -1,0 +1,7 @@
+#!/bin/bash
+set -e
+echo "Stopping PostgreSQL..."
+sudo systemctl stop postgresql || true
+sudo systemctl disable postgresql || true
+#DEBHELPER#
+exit 0
